@@ -15,7 +15,7 @@ const COMP = [
 ];
 
 export default function ActFlow({ p, D, go, say }) {
-  const [a, setA] = useState({ step: 1, ev: {}, pot: null, noMode: false, mot: null, noefMode: false, noefMot: null, comp: {}, firma: null, tcode: '', tarjeta: null, tErr: '', entregada: false });
+  const [a, setA] = useState({ step: 1, ev: {}, pot: null, noMode: false, mot: null, noefMode: false, noefMot: null, comp: {}, firma: null, tcode: '', tarjeta: null, tErr: '', entregada: false, fotoCliente: null });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const up = (x) => setA((s) => ({ ...s, ...x }));
@@ -37,7 +37,12 @@ export default function ActFlow({ p, D, go, say }) {
     try {
       let firma = null;
       if (estado === 'act') firma = await upload(`firmas/${p.ruta_codigo}/${p.codigo_cliente}_${rid()}.png`, a.firma.blob, 'image/png');
-      await rpc('cerrar_propuesta', { p_id: p.id, p_estado: estado, p_evaluacion: { ...a.ev }, p_potencial: a.pot, p_firma: firma, p_tarjeta: a.tarjeta?.codigo || null, ...extra });
+      let fotoCliente = null;
+      if (estado === 'act' && a.fotoCliente?.blob) {
+        const ext = (a.fotoCliente.name?.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+        fotoCliente = await upload(`${p.ruta_codigo}/clientes_tarjeta/${p.codigo_cliente}_${rid()}.${ext}`, a.fotoCliente.blob, a.fotoCliente.type || 'image/jpeg');
+      }
+      await rpc('cerrar_propuesta', { p_id: p.id, p_estado: estado, p_evaluacion: { ...a.ev }, p_potencial: a.pot, p_firma: firma, p_tarjeta: a.tarjeta?.codigo || null, p_foto_cliente: fotoCliente, ...extra });
       const fresh = await q(sb.from('propuestas').select('*').eq('id', p.id).single());
       D.patch((s) => ({ props: s.props.map((x) => (x.id === p.id ? fresh : x)) }));
       if (estado === 'act') D.reload();
@@ -72,7 +77,7 @@ export default function ActFlow({ p, D, go, say }) {
     else if (showMot) { can = nMot > 0 && evAns === EV.length && !!a.pot; lbl = 'Registrar no apto'; act = () => cerrar('noapto', { p_motivos: NOAPTO.filter((m) => selMot[m]).join(' · ') }); }
     else { lbl = 'Continuar'; act = () => up({ step: 2 }); }
   } else if (ast === 2) { can = compOk && (a.firma || a.signed); lbl = 'Continuar'; act = () => (a.firma ? up({ step: 3 }) : guardarFirma()); }
-  else { can = !!a.tarjeta && a.entregada; lbl = 'Activar cliente'; act = () => cerrar('act', {}); }
+  else { can = !!a.tarjeta && a.entregada && !!a.fotoCliente; lbl = 'Activar cliente'; act = () => cerrar('act', {}); }
 
   return (
     <div className="scr">
@@ -195,11 +200,67 @@ export default function ActFlow({ p, D, go, say }) {
                 </div>
                 <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 4, background: RED }} />
               </div>
-              <button type="button" className="ulink" style={{ marginTop: 10, height: 32 }} onClick={() => up({ tarjeta: null, entregada: false })}>Cambiar tarjeta</button>
-              <button type="button" role="checkbox" aria-checked={a.entregada} onClick={() => up({ entregada: !a.entregada })}
+              <button type="button" className="ulink" style={{ marginTop: 10, height: 32 }} onClick={() => { if (a.fotoCliente?.url) URL.revokeObjectURL(a.fotoCliente.url); up({ tarjeta: null, entregada: false, fotoCliente: null }); }}>Cambiar tarjeta</button>
+              <button type="button" role="checkbox" aria-checked={a.entregada} onClick={() => { if (a.entregada && a.fotoCliente?.url) URL.revokeObjectURL(a.fotoCliente.url); up({ entregada: !a.entregada, fotoCliente: a.entregada ? null : a.fotoCliente }); }}
                 style={{ display: 'flex', alignItems: 'center', gap: 14, width: '100%', minHeight: 60, marginTop: 8, borderTop: '1px solid #E6E6E6', borderBottom: '1px solid #E6E6E6' }}>
                 <Check on={a.entregada} /><span style={{ fontSize: 15, fontWeight: 600 }}>Tarjeta entregada al cliente</span>
               </button>
+              {a.entregada && (
+                <div className="anim" style={{ marginTop: 18 }}>
+                  <span className="lbl" style={{ color: INK }}>IMAGEN DEL CLIENTE</span>
+                  <p className="muted" style={{ margin: '6px 0 10px', fontSize: 13 }}>Toma una foto o carga una imagen del cliente.</p>
+                  {a.fotoCliente ? (
+                    <>
+                      <div style={{ height: 220, border: '1px solid #E6E6E6', borderRadius: 14, overflow: 'hidden', background: '#F7F7F7' }}>
+                        <img src={a.fotoCliente.url} alt="Imagen del cliente" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 10 }}>
+                        <label className="btnS" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}>
+                          Tomar foto
+                          <input type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={(e) => {
+                            const file = e.target.files?.[0]; if (!file) return;
+                            if (a.fotoCliente?.url) URL.revokeObjectURL(a.fotoCliente.url);
+                            up({ fotoCliente: { blob: file, name: file.name, type: file.type, url: URL.createObjectURL(file) } });
+                            e.target.value = '';
+                          }} />
+                        </label>
+                        <label className="btnS" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}>
+                          Cargar imagen
+                          <input type="file" accept="image/*" style={{ display: 'none' }} onChange={(e) => {
+                            const file = e.target.files?.[0]; if (!file) return;
+                            if (a.fotoCliente?.url) URL.revokeObjectURL(a.fotoCliente.url);
+                            up({ fotoCliente: { blob: file, name: file.name, type: file.type, url: URL.createObjectURL(file) } });
+                            e.target.value = '';
+                          }} />
+                        </label>
+                      </div>
+                    </>
+                  ) : (
+                    <div style={{ minHeight: 150, border: '1px dashed #C9C9C9', borderRadius: 14, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, color: '#6B6B6B', padding: 16 }}>
+                      <Icon n="camera" s={28} />
+                      <span style={{ fontSize: 14, fontWeight: 600 }}>Agrega la imagen del cliente</span>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, width: '100%' }}>
+                        <label className="btnS" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}>
+                          Tomar foto
+                          <input type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={(e) => {
+                            const file = e.target.files?.[0]; if (!file) return;
+                            up({ fotoCliente: { blob: file, name: file.name, type: file.type, url: URL.createObjectURL(file) } });
+                            e.target.value = '';
+                          }} />
+                        </label>
+                        <label className="btnS" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}>
+                          Cargar imagen
+                          <input type="file" accept="image/*" style={{ display: 'none' }} onChange={(e) => {
+                            const file = e.target.files?.[0]; if (!file) return;
+                            up({ fotoCliente: { blob: file, name: file.name, type: file.type, url: URL.createObjectURL(file) } });
+                            e.target.value = '';
+                          }} />
+                        </label>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           )}
           {err && <p className="err">{err}</p>}
